@@ -1,0 +1,132 @@
+# Shared release for a Go module that ships binaries: builds every target on a
+# runner of its own OS (cgo needs a C compiler for the target), uploads the
+# binaries as artifacts and, when publish is true, attaches them with
+# SHA256SUMS and a build-provenance attestation to a GitHub release for the
+# tag. The runner's CPU must match the target too, except on macOS, which
+# builds both from one runner.
+# The project must have scripts/build.sh, which writes its binaries to dist/.
+# Called from a project's release.yml on a v* tag:
+#   uses: surfshark/dausos-ci/.github/workflows/go-release.yml@v1
+#   permissions:
+#     contents: write
+#     id-token: write
+#     attestations: write
+name: Go release (shared)
+
+on:
+  workflow_call:
+    inputs:
+      targets:
+        description: >-
+          JSON list of {goos, goarch, runner}. Add "experimental": true to a
+          target that may fail without blocking the release.
+        type: string
+        default: >-
+          [
+            {"goos": "linux",   "goarch": "amd64", "runner": "ubuntu-latest"},
+            {"goos": "linux",   "goarch": "arm64", "runner": "ubuntu-24.04-arm"},
+            {"goos": "darwin",  "goarch": "arm64", "runner": "macos-latest"},
+            {"goos": "darwin",  "goarch": "amd64", "runner": "macos-latest"},
+            {"goos": "windows", "goarch": "amd64", "runner": "windows-latest"},
+            {"goos": "windows", "goarch": "arm64", "runner": "windows-11-arm", "experimental": true}
+          ]
+      publish:
+        description: Create a GitHub release for the tag. False keeps artifacts only.
+        type: boolean
+        default: true
+      working-directory:
+        description: Directory holding go.mod and scripts/build.sh. The repository root by default.
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: 1
+
+jobs:
+  build:
+    name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.experimental || false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.targets) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: ${{ inputs.working-directory }}/go.mod
+          cache-dependency-path: ${{ inputs.working-directory }}/go.mod
+
+      # The gcc on the Windows arm64 runner only produces x64 code. Go's cgo
+      # needs llvm-mingw there, so fetch its latest arm64 build.
+      - name: Install llvm-mingw (Windows arm64 C compiler)
+        if: ${{ matrix.goos == 'windows' && matrix.goarch == 'arm64' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo mstorsjo/llvm-mingw --pattern 'llvm-mingw-*-ucrt-aarch64.zip' --dir "$RUNNER_TEMP"
+          /c/Windows/System32/tar.exe -xf "$RUNNER_TEMP"/llvm-mingw-*-ucrt-aarch64.zip -C "$RUNNER_TEMP"
+          bin="$(cd "$RUNNER_TEMP"/llvm-mingw-*-ucrt-aarch64/bin && pwd -W)"
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "CC=aarch64-w64-mingw32-clang" >> "$GITHUB_ENV"
+          echo "CXX=aarch64-w64-mingw32-clang++" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        run: bash scripts/build.sh "$VERSION"
+        env:
+          VERSION: ${{ github.ref_name }}
+          TARGET_GOOS: ${{ matrix.goos }}
+          TARGET_GOARCH: ${{ matrix.goarch }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ github.event.repository.name }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ inputs.working-directory }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: publish release
+    if: ${{ inputs.publish }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      # Signed statement, kept by GitHub, that these bytes were built by this
+      # workflow from this commit. Verify with: gh attestation verify <file> --repo <owner/repo>
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/*
+
+      - name: Create GitHub release
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

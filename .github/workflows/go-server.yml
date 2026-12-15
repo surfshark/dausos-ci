@@ -1,0 +1,27 @@
+# Shared CI for a Linux-only server module: go.yml on Linux x64 and arm64.
+# Called from the server's ci.yml:
+#   uses: surfshark/dausos-ci/.github/workflows/go-server.yml@v1
+name: Go server CI (shared)
+
+on:
+  workflow_call:
+    inputs:
+      golangci-lint-version:
+        description: Must be built with a Go at least as new as the one in go.mod.
+        type: string
+        default: latest
+      working-directory:
+        description: Directory holding go.mod. The repository root by default.
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/go.yml
+    with:
+      os: '["ubuntu-latest", "ubuntu-24.04-arm"]'
+      golangci-lint-version: ${{ inputs.golangci-lint-version }}
+      working-directory: ${{ inputs.working-directory }}

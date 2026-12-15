@@ -1,0 +1,35 @@
+# Shared DCO check: every commit of a pull request carries a Signed-off-by
+# line (CONTRIBUTING.md). Skipped outside pull requests. Called from a
+# project's ci.yml, or from go.yml for the Go repositories:
+#   uses: surfshark/dausos-ci/.github/workflows/dco.yml@v1
+name: DCO (shared)
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Check sign-off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$c" | grep -qE '^Signed-off-by: .+ <.+@.+>$'; then
+              echo "::error::commit $c has no Signed-off-by line; see CONTRIBUTING.md"
+              missing=1
+            fi
+          done
+          exit $missing

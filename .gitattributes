@@ -1,0 +1,2 @@
+# Keep LF everywhere, so Windows runners check out the same bytes.
+* text=auto eol=lf

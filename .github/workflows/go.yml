@@ -1,0 +1,79 @@
+# Shared CI for a Go module: one job per OS that lints, vets, tests and builds.
+# Called from a project's ci.yml:
+#   uses: surfshark/dausos-ci/.github/workflows/go.yml@v1
+name: Go CI (shared)
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: JSON list of runners. One check job runs on each.
+        type: string
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      golangci-lint-version:
+        description: Must be built with a Go at least as new as the one in go.mod.
+        type: string
+        default: latest
+      working-directory:
+        description: Directory holding go.mod. The repository root by default.
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: 1
+
+jobs:
+  dco:
+    uses: ./.github/workflows/dco.yml
+
+  # One runner per OS does everything, so a push asks for a single machine of
+  # each kind. Vet, test and build still run when an earlier step fails, so
+  # one run shows every problem; the job is red if any step failed.
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        id: go
+        with:
+          go-version-file: ${{ inputs.working-directory }}/go.mod
+          cache-dependency-path: ${{ inputs.working-directory }}/go.mod
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: ${{ inputs.golangci-lint-version }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Vet
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: go vet ./...
+
+      - name: Test
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: go test -race ./...
+
+      # A project that ships binaries has scripts/build.sh, the same script
+      # the release uses. A library just has to compile.
+      - name: Build
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [ -f scripts/build.sh ]; then
+            bash scripts/build.sh "dev-${GITHUB_SHA::7}"
+          else
+            go build ./...
+          fi

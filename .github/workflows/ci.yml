@@ -1,0 +1,59 @@
+# This repository's own checks: lint the workflow files, then run every shared
+# workflow against the smoke module, so a change here is tested before the
+# v1 tag moves.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: smoke/go.mod
+          cache: false
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -color
+
+  go:
+    uses: ./.github/workflows/go.yml
+    with:
+      working-directory: smoke
+
+  go-server:
+    uses: ./.github/workflows/go-server.yml
+    with:
+      working-directory: smoke
+
+  go-release:
+    uses: ./.github/workflows/go-release.yml
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      publish: false
+      working-directory: smoke
+
+  go-server-release:
+    uses: ./.github/workflows/go-server-release.yml
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      publish: false
+      working-directory: smoke
